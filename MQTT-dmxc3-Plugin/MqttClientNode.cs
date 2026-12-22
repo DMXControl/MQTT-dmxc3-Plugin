@@ -2,6 +2,7 @@
 using LumosLIB.Kernel.Log;
 using LumosLIB.Tools;
 using LumosProtobuf;
+using LumosProtobuf.Input;
 using MQTTnet;
 using MQTTnet.Client;
 using System.Text;
@@ -21,6 +22,7 @@ namespace org.dmxc.lumos.Kernel.Input.v2.Worker
         private const string P_PASSWORD = "Password";
         private const string P_PORT = "Port";
         private const string P_TOPIC = "Topic";
+        private const string MESSAGE_OUTPUT_ID = "19A3SNO5AL8C";
 
         private IGraphNodeOutputPort outputMessage;
 
@@ -39,6 +41,8 @@ namespace org.dmxc.lumos.Kernel.Input.v2.Worker
         }
 
         protected override bool DefaultEnableValue => false;
+
+        protected override string EnabledPortID => "SV815TDNOF3Z";
 
         private string HostAddress { get; set; } = "127.0.0.1";
         private string Username { get; set; } = "dmxcontrol";
@@ -61,8 +65,7 @@ namespace org.dmxc.lumos.Kernel.Input.v2.Worker
         protected override void AddDefaultPortsInternal()
         {
             base.AddDefaultPortsInternal();
-            outputMessage = Outputs.SingleOrDefault(c => c.Name == "Message") ??
-                            AddOutputPort(name: "Message");
+            outputMessage = GetOrAddOutputPort(MESSAGE_OUTPUT_ID, EWellKnownInputType.String, "Message");
             outputMessage.ShortName = T._("Message");
         }
 
