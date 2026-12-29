@@ -1,50 +1,45 @@
 ﻿using LumosLIB.Kernel;
-using LumosLIB.Tools;
 using LumosProtobuf;
 using LumosProtobuf.Input;
+using org.dmxc.lumos.Kernel.Input.v2;
+using org.dmxc.lumos.Kernel.Input.v2.Nodes;
 using T = LumosLIB.Tools.I18n.DummyT;
 
-namespace org.dmxc.lumos.Kernel.Input.v2.Worker
+namespace MQTT_dmxc3_Plugin
 {
     /// <summary>
     /// Receives the messages of a topic from an MQTT broker, while it is enabled
     /// </summary>
-    public class MqttClientNode : AbstractNodeWithEnable
+    public sealed class MqttClientNode : NodeWithEnable
     {
-        public static readonly string NAME = T._("MQTT Client");
-        public static readonly string TYPE = "__MQTT_CLIENT";
+        public const string TYPE_ID = "MqttClient";
+        public const string LEGACY_TYPE_ID = "__MQTT_CLIENT";
 
-        private const string P_HOSTADDRESS = "HostAddress";
-        private const string P_USERNAME = "Username";
-        private const string P_PASSWORD = "Password";
-        private const string P_PORT = "Port";
-        private const string P_TOPIC = "Topic";
-        private const string P_MESSAGE = "Message";
-        private const string MESSAGE_OUTPUT_ID = "19A3SNO5AL8C";
-        private const int MIN_PORT = 1;
+        public const string ENABLED_ID = "SV815TDNOF3Z";
+        public const string MESSAGE_ID = "19A3SNO5AL8C";
+
+        public const string HOST_ADDRESS_ID = "HostAddress";
+        public const string USERNAME_ID = "Username";
+        public const string PASSWORD_ID = "Password";
+        public const string PORT_ID = "Port";
+        public const string TOPIC_ID = "Topic";
+
+        private const int DEFAULT_PORT = 1883;
 
         private readonly object _subscriptionSync = new object();
-        private MqttConnectionSettings _settings = new MqttConnectionSettings("127.0.0.1", 1883, string.Empty, string.Empty, "/Empty");
-        private IGraphNodeOutputPort? _messageOutput;
+        private MqttConnectionSettings? _subscribedSettings;
         private MqttSubscription? _subscription;
 
-        // The parameters are loaded, so the node may connect with them
-        private bool _isInitialized;
+        // Known with the first value of the input, when the settings are loaded, too
+        private bool _isEnabled;
+        private bool _isInGraph;
 
-        public MqttClientNode(GraphNodeID id)
-            : base(id, TYPE, GetWrapperCategory(T._("MQTT")))
+        private volatile string? _lastMessage;
+
+        public MqttClientNode()
+            : base(TYPE_ID, T._("MQTT Client"), ENABLED_ID, GetWrapperCategory(T._("MQTT")), isEnabledByDefault: false)
         {
-            Name = NAME;
         }
-
-        protected override bool DefaultEnableValue => false;
-
-        protected override string EnabledPortID => "SV815TDNOF3Z";
-
-        public override IReadOnlyCollection<(string, string, bool)> PortNameToIDMapWithoutEnable => new[]
-        {
-            ( P_MESSAGE, MESSAGE_OUTPUT_ID, false )
-        };
 
         private static ParameterCategory GetWrapperCategory(params string[] subs)
         {
@@ -53,144 +48,71 @@ namespace org.dmxc.lumos.Kernel.Input.v2.Worker
             return category;
         }
 
-        protected override void AddDefaultPortsInternal()
+        protected override void Describe(NodeTypeBuilder builder)
         {
-            base.AddDefaultPortsInternal();
-            _messageOutput = GetOrAddOutputPort(MESSAGE_OUTPUT_ID, EWellKnownInputType.String, P_MESSAGE);
-            _messageOutput.ShortName = T._("Message");
+            base.Describe(builder);
+            _ = builder.WithLegacyTypeID(LEGACY_TYPE_ID)
+                       .AddOutput(MESSAGE_ID, T._("Message"), EWellKnownInputType.String, legacyName: "Message")
+                       .AddTextSetting(HOST_ADDRESS_ID, T._("Host address"), "127.0.0.1")
+                       .AddTextSetting(USERNAME_ID, T._("Username"))
+                       .AddPasswordSetting(PASSWORD_ID, T._("Password"))
+                       .AddIntegerSetting(PORT_ID, T._("Port"), DEFAULT_PORT, 1, ushort.MaxValue)
+                       .AddTextSetting(TOPIC_ID, T._("Topic"), "/Empty", T._("The wildcards + (one level) and # (all further levels) are allowed"));
         }
 
-        public override void InitAfterLoadOrCreate(bool load)
+        protected override void OnAddedToGraph() => ChangeSubscription(() => _isInGraph = true);
+
+        protected override void OnRemovedFromGraph() => ChangeSubscription(() => _isInGraph = false);
+
+        protected override void DisposeHook() => ChangeSubscription(() => _isInGraph = false);
+
+        protected override void OnInputChanged(INodeInput input)
         {
-            base.InitAfterLoadOrCreate(load);
-            _isInitialized = true;
-            UpdateSubscription();
+            if (input.ID == ENABLED_ID)
+                ChangeSubscription(() => _isEnabled = IsEnabled);
         }
 
-        protected override void OnAddedToGraph()
-        {
-            base.OnAddedToGraph();
-            UpdateSubscription();
-        }
+        protected override void OnSettingChanged(string settingID) => ChangeSubscription(() => { });
 
-        protected override void OnRemovedFromGraph()
+        protected override void Process()
         {
-            base.OnRemovedFromGraph();
-            UpdateSubscription();
-        }
-
-        protected override void DisposeHook()
-        {
-            base.DisposeHook();
-            UpdateSubscription();
-        }
-
-        protected override void EnabledChangedHook()
-        {
-            base.EnabledChangedHook();
-            UpdateSubscription();
+            if (_lastMessage is { } message)
+                GetOutput(MESSAGE_ID).Value = message;
         }
 
         /// <summary>
-        /// Closes the current connection and opens one with the current settings, if the node is enabled and part of a graph
+        /// Changes the state of the node and connects to the broker, disconnects or connects with other settings, if this is necessary now
         /// </summary>
-        private void UpdateSubscription()
+        private void ChangeSubscription(Action changeState)
         {
             lock (_subscriptionSync)
             {
+                changeState();
+                var settings = (_isEnabled && _isInGraph) ? GetConnectionSettings() : null;
+                if (settings == _subscribedSettings)
+                    return;
+
                 _subscription?.Dispose();
-                _subscription = (_isInitialized && Enable && (Parent is not null) && !IsDisposed)
-                    ? new MqttSubscription(_settings, message => ShowMessage(message))
-                    : null;
+                _subscription = (settings is null) ? null : new MqttSubscription(settings, ShowMessage);
+                _subscribedSettings = settings;
             }
+        }
+
+        /// <returns>null, if there is nothing to connect to</returns>
+        private MqttConnectionSettings? GetConnectionSettings()
+        {
+            var hostAddress = GetSetting<string>(HOST_ADDRESS_ID);
+            var topic = GetSetting<string>(TOPIC_ID);
+            if (string.IsNullOrWhiteSpace(hostAddress) || string.IsNullOrWhiteSpace(topic))
+                return null;
+
+            return new MqttConnectionSettings(hostAddress, GetSetting<int>(PORT_ID), GetSetting<string>(USERNAME_ID), GetSetting<string>(PASSWORD_ID), topic);
         }
 
         private void ShowMessage(string message)
         {
-            if (IsDisposed || (_messageOutput is not { } output))
-                return;
-
-            output.Value = message;
-            OnProcessRequested();
+            _lastMessage = message;
+            RequestProcess();
         }
-
-        private bool ChangeSettings(MqttConnectionSettings settings)
-        {
-            if (settings != _settings)
-            {
-                _settings = settings;
-                UpdateSubscription();
-            }
-
-            return true;
-        }
-
-        #region Parameters
-
-        protected override IEnumerable<GenericParameter> ParametersInternal
-        {
-            get
-            {
-                yield return new GenericParameter(P_HOSTADDRESS, GraphNodeParameters.GraphNodeParameterType, typeof(string)) { DisplayName = T._("Host address") };
-                yield return new GenericParameter(P_USERNAME, GraphNodeParameters.GraphNodeParameterType, typeof(string)) { DisplayName = T._("Username") };
-                yield return new GenericParameter(P_PASSWORD, GraphNodeParameters.GraphNodeParameterType, typeof(string))
-                {
-                    DisplayName = T._("Password"),
-                    SubType = GenericParameter.PASSWORD_SUB_TYPE
-                };
-                yield return new GenericParameter(P_PORT, GraphNodeParameters.GraphNodeParameterType, typeof(ushort))
-                {
-                    DisplayName = T._("Port"),
-                    LowerBound = MIN_PORT,
-                    UpperBound = (int)ushort.MaxValue
-                };
-                yield return new GenericParameter(P_TOPIC, GraphNodeParameters.GraphNodeParameterType, typeof(string))
-                {
-                    DisplayName = T._("Topic"),
-                    Description = T._("The wildcards + (one level) and # (all further levels) are allowed")
-                };
-            }
-        }
-
-        protected override object? getParameterInternal(GenericParameter parameter)
-        {
-            return parameter.Name switch
-            {
-                P_HOSTADDRESS => _settings.HostAddress,
-                P_USERNAME => _settings.Username,
-                P_PASSWORD => _settings.Password,
-                P_PORT => _settings.Port,
-                P_TOPIC => _settings.Topic,
-                _ => base.getParameterInternal(parameter)
-            };
-        }
-
-        protected override bool setParameterInternal(GenericParameter parameter, object value)
-        {
-            return parameter.Name switch
-            {
-                P_HOSTADDRESS => (value is string hostAddress) && ChangeSettings(_settings with { HostAddress = hostAddress }),
-                P_USERNAME => (value is string username) && ChangeSettings(_settings with { Username = username }),
-                P_PASSWORD => (value is string password) && ChangeSettings(_settings with { Password = password }),
-                P_PORT => TryConvertToPort(value, out var port) && ChangeSettings(_settings with { Port = port }),
-                P_TOPIC => (value is string topic) && ChangeSettings(_settings with { Topic = topic }),
-                _ => base.setParameterInternal(parameter, value)
-            };
-        }
-
-        protected override bool testParameterInternal(GenericParameter parameter, object value)
-        {
-            return parameter.Name switch
-            {
-                P_PORT => TryConvertToPort(value, out _),
-                P_HOSTADDRESS or P_TOPIC => (value is string text) && !string.IsNullOrWhiteSpace(text),
-                P_USERNAME or P_PASSWORD => value is string,
-                _ => base.testParameterInternal(parameter, value)
-            };
-        }
-
-        private static bool TryConvertToPort(object value, out int port) => LumosTools.TryConvertToInt32(value, out port) && (port is >= MIN_PORT and <= ushort.MaxValue);
-
-        #endregion
     }
 }

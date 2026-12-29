@@ -1,4 +1,4 @@
-﻿namespace org.dmxc.lumos.Kernel.Input.v2.Worker
+﻿namespace MQTT_dmxc3_Plugin
 {
     /// <summary>
     /// The broker and the topic, whose messages are received

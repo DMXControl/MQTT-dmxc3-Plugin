@@ -2,7 +2,7 @@
 using MQTTnet;
 using MQTTnet.Client;
 
-namespace org.dmxc.lumos.Kernel.Input.v2.Worker
+namespace MQTT_dmxc3_Plugin
 {
     /// <summary>
     /// Keeps a connection to a broker, which receives the messages of a topic, until it is disposed.
